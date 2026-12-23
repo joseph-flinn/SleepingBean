@@ -11,7 +11,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            nodejs_24     # matches the Node LTS Expo SDK 57 targets
+            nodejs_24     # matches the Node LTS Expo SDK 58 targets
             go-task       # Taskfile.yml
             watchman      # faster, more reliable Metro file watching
             android-tools # adb: install APKs, logcat, reverse port 8081

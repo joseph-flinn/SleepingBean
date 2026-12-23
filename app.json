@@ -41,7 +41,9 @@
           "enableBackgroundPlayback": true
         }
       ],
-      "expo-splash-screen"
+      "expo-splash-screen",
+      "expo-asset",
+      "expo-status-bar"
     ]
   }
 }
