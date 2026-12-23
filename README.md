@@ -14,25 +14,38 @@ This project uses the default OpenSpec workflow.
 
 
 ### Environment Workflow
+
+Tooling (Node 24, go-task, watchman, adb) comes from the Nix devShell in
+`flake.nix`. With [nix-direnv](https://github.com/nix-community/nix-direnv) it
+loads automatically on `cd` after a one-time `direnv allow`; otherwise prefix
+commands with `nix develop -c`.
+
 ```
 # Start coding agent VM in a full-screen tmux pane
 $ sca start oc
 
-# Start Expo Server in a different tmux pane
-$ task expo-start
-
-# Stop Expo Server
-$ task expo-stop
+# Start the Expo dev server in a different tmux pane (Ctrl-C to stop)
+$ task expo-start       # over the LAN: needs TCP 8081 open in the NixOS firewall
+$ task expo-start-usb   # phone on USB: adb reverse, no firewall change
 ```
 
-Once the Expo Server has been started, the Expo Go mobile app can be pointed at
-`exp://fw-amd7-ai:8081`
+Point the Expo Go mobile app at `exp://fw-amd7-ai:8081` (LAN) or
+`exp://localhost:8081` (USB).
+
+A release APK can still be built locally in the Android builder container with
+`task expo-build`; CI builds one on every push to `main`.
 
 ### Tests
 
 ```
-$ npm test          # jest, preset: jest-expo
+$ npm run check     # typecheck + jest + Android bundle export (what agents run)
+$ npm test          # jest only, preset: jest-expo
+$ npm run typecheck # tsc --noEmit
 ```
+
+`src/__tests__/App.test.tsx` guards the centered layout and
+`src/__tests__/theme.test.ts` fails if a palette change drops text/icon contrast
+below WCAG AA.
 
 The playback logic lives in `src/hooks/useSleepAudio.ts` and is covered by
 `src/__tests__/useSleepAudio.test.ts` (background mode setup, safe player calls,
