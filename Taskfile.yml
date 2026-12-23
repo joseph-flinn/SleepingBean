@@ -1,33 +1,41 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
+#
+# Run these inside the Nix devShell (`direnv allow` once, or `nix develop`).
 
 version: '3'
 
-vars:
-  GREETING: Hello, world!
-
 tasks:
-  expo-dev:
-    desc: Run the Expo Dev Server
+  install:
+    desc: Install npm dependencies
     cmds:
-      - docker compose up dev -d
-      - sleep 2
-      - docker compose exec -ti dev npm install
-      - docker compose exec -ti dev sh
-    silent: true
-
+      - npm install
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
 
   expo-start:
-    desc: Run the Expo Dev Server
+    desc: Run the Expo dev server on the LAN (port 8081 must be open in the NixOS firewall)
+    deps: [install]
     cmds:
-      - docker compose up dev -d
-      - sleep 2
-      - docker compose exec -ti dev npm install
-      - docker compose exec -ti dev npm start
-    silent: true
+      - npx expo start
 
+  expo-start-usb:
+    desc: Run the Expo dev server for a phone attached over USB (no firewall change needed)
+    deps: [install]
+    cmds:
+      - adb reverse tcp:8081 tcp:8081
+      - npx expo start --localhost
+
+  check:
+    desc: Typecheck, run tests and verify the Android bundle builds
+    deps: [install]
+    cmds:
+      - npm run check
 
   expo-build:
-    desc: Run the local build scripts for Android Expo
+    desc: Build a release APK locally in the Android builder container
     cmds:
       - docker compose up builder -d
       - sleep 2
@@ -35,11 +43,5 @@ tasks:
       - docker compose exec -ti builder npx expo prebuild --platform android
       - docker compose exec -ti builder sh -c 'cd android && ./gradlew assembleRelease'
       - cp android/app/build/outputs/apk/release/app-release.apk ./open-sleep-sounds.apk
-    silent: true
-
-
-  expo-stop:
-    desc: Stop the Expo Server
-    cmds:
       - docker compose down
     silent: true

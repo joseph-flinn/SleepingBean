@@ -1,16 +1,6 @@
+# Only used for local release APK builds (`task expo-build`).
+# Day-to-day development runs in the Nix devShell (see flake.nix).
 services:
-  dev:
-    image: node:26-alpine
-    user: '1000'
-    working_dir: /app
-    volumes:
-      - .:/app
-    ports:
-      - "8081:8081"
-    stdin_open: true
-    tty: true
-    command: sh
-
   builder:
     image: open-sleep-sounds-builder:v0.21
     user: '1000'

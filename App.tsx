@@ -22,7 +22,7 @@ function AppContent() {
   const styles = useThemedStyles(createStyles);
 
   return (
-    <View style={styles.container}>
+    <View testID="app-root" style={styles.container}>
       <AudioControl />
       <StatusBar style="auto" />
     </View>

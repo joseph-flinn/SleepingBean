@@ -42,3 +42,6 @@ yarn-error.*
 
 # Developer
 Session.vim
+
+# direnv / nix
+.direnv/

@@ -19,7 +19,10 @@
     "test": "jest",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit",
+    "bundle:check": "expo export --platform android --output-dir .expo/export-check",
+    "check": "npm run typecheck && npm test && npm run bundle:check"
   },
   "private": true,
   "expo": {
