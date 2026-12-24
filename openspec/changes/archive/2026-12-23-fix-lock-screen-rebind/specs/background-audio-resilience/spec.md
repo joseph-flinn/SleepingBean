@@ -14,6 +14,10 @@ While the user's intent is "playing", the system SHALL attempt to resume playbac
 - **THEN** the system SHALL resume playback
 - **AND** the system MUST NOT re-bind the lock-screen media session as part of recovery
 
+#### Scenario: User pause is respected
+- **WHEN** the user explicitly paused playback and the player reports a stopped state
+- **THEN** the system MUST NOT resume playback automatically
+
 ### Requirement: Continuous lock-screen media session binding
 While playback is active, the system SHALL keep the playing audio bound to the lock-screen media session, binding each player instance exactly once so that the native media session is never rebuilt concurrently.
 

@@ -12,6 +12,7 @@ import { act, render, screen, userEvent } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import AudioControl from '../components/AudioControl';
+import { RECOVERY_GRACE_MS, recoveryPolicy } from '../hooks/useSleepAudio';
 import { audioMock } from './audio-mock';
 
 jest.mock('expo-audio');
@@ -28,6 +29,12 @@ const playButton = () => screen.getByTestId('audio-play-button');
 
 beforeEach(() => {
   audioMock.reset();
+  // Compress the recovery grace period so a system pause recovers promptly.
+  recoveryPolicy.graceMs = 0;
+});
+
+afterEach(() => {
+  recoveryPolicy.graceMs = RECOVERY_GRACE_MS;
 });
 
 it('starts paused with the play control', async () => {
@@ -72,6 +79,10 @@ it('keeps showing the playing state after recovering from a system pause', async
   // The system took audio focus away overnight.
   await act(async () => {
     audioMock.emit({ playing: false });
+  });
+  // Let the (compressed) recovery grace period elapse.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
   });
 
   expect(audioMock.player.play).toHaveBeenCalledTimes(1);
