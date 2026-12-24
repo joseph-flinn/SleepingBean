@@ -6,7 +6,11 @@ Ensures that sustained, unattended background audio playback (6+ hours, overnigh
 ## Requirements
 
 ### Requirement: Playback survives audio focus interruption
-The system SHALL handle audio-focus interruptions (another app requesting focus, system maintenance sounds, Doze entry, DND transitions) without terminating the application process and without raising unhandled exceptions to the user.
+The system SHALL handle audio-focus interruptions (another app requesting focus, system maintenance sounds, Doze entry, DND transitions) without terminating the application process and without raising unhandled exceptions to the user, and SHALL request persistent (not transient) exclusive audio focus for overnight playback.
+
+#### Scenario: Audio mode configured
+- **WHEN** the audio mode is configured at startup
+- **THEN** `interruptionMode` MUST be `doNotMixPersistent`
 
 #### Scenario: Focus revoked during overnight playback
 - **WHEN** the operating system or another app revokes this app's exclusive audio focus while audio is playing
@@ -26,7 +30,9 @@ While the user's intent is "playing", the system SHALL attempt to resume playbac
 
 #### Scenario: Unexpected stop detected
 - **WHEN** the player reports a stopped state while the user's last explicit action was "play"
-- **THEN** the system SHALL re-assert the active playback session and resume playback
+- **THEN** the system SHALL wait a grace period before resuming playback
+- **AND** the system MUST NOT call `play()` if the player resumed by itself during the grace period
+- **AND** the system MUST NOT re-bind the lock-screen media session as part of recovery
 
 #### Scenario: User pause is respected
 - **WHEN** the user explicitly paused playback and the player reports a stopped state
@@ -45,15 +51,20 @@ Every interaction with the audio player that crosses into native code (start, st
 - **THEN** audio MUST continue from the paused position rather than restarting from the beginning of the track
 
 ### Requirement: Continuous lock-screen media session binding
-While playback is active, the system SHALL maintain an active lock-screen media session binding for the playing audio, including re-establishing it if it is lost during background playback.
+While playback is active, the system SHALL keep the playing audio bound to the lock-screen media session, binding each player instance exactly once so that the native media session is never rebuilt concurrently.
 
 #### Scenario: Playback starts
 - **WHEN** the user starts playback
 - **THEN** the audio MUST be bound to the system media session with playback metadata so a system background-process killer treats the audio service as an active media playback service
 
-#### Scenario: Media session binding lost overnight
-- **WHEN** the lock-screen media session binding is lost or reset while the user expects playback to continue
-- **THEN** the system SHALL re-establish the binding without user interaction
+#### Scenario: Repeated or rapid starts
+- **WHEN** the user starts playback again after a pause, or taps play several times before the first start completes
+- **THEN** the lock-screen media session MUST NOT be bound again for the same player instance
+
+#### Scenario: Binding failed
+- **WHEN** binding the lock-screen media session fails
+- **THEN** the failure MUST be caught and logged
+- **AND** the binding SHALL be retried on the next user-initiated start, and not by automatic recovery
 
 ### Requirement: Bounded long-running playback resources
 The system SHALL reuse a single audio player instance for the whole playback session and release all event subscriptions when the playback UI is torn down, so that hours of continuous looping do not accumulate player instances, listeners, or timers.
@@ -65,6 +76,13 @@ The system SHALL reuse a single audio player instance for the whole playback ses
 #### Scenario: Playback UI unmounts
 - **WHEN** the playback component is unmounted
 - **THEN** all player event subscriptions created by the component MUST be released
+
+### Requirement: Low-frequency playback status updates
+The player SHALL emit periodic status updates no more often than every 5 seconds, because the UI depends only on play/pause state.
+
+#### Scenario: Player created
+- **WHEN** the sleep-audio player is created
+- **THEN** it MUST be created with `updateInterval` of at least 5000 ms
 
 ### Requirement: Overnight diagnosis and device-configuration guidance
 The project SHALL provide documented procedure to (a) capture an overnight `adb logcat` trace for crash root-cause analysis and (b) configure the device so battery optimization and Doze do not suspend the app during overnight playback (e.g., unrestricted battery usage / Doze exemption on GrapheneOS).

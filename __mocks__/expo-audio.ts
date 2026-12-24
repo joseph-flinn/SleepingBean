@@ -89,6 +89,10 @@ type MockAudioPlayer = ReturnType<typeof createPlayer>;
 
 let player: MockAudioPlayer | null = null;
 
+/** Options most recently passed to `useAudioPlayer(source, options)`. */
+export type MockAudioPlayerOptions = { updateInterval?: number; [key: string]: unknown };
+let lastPlayerOptions: MockAudioPlayerOptions | undefined;
+
 const ensurePlayer = (): MockAudioPlayer => {
   if (player === null) {
     player = createPlayer();
@@ -115,6 +119,10 @@ export const audioMock = {
     Object.assign(current.status, patch);
     notify(current.status);
   },
+  /** Options most recently passed to `useAudioPlayer()` (e.g. `updateInterval`). */
+  get playerOptions(): MockAudioPlayerOptions | undefined {
+    return lastPlayerOptions;
+  },
   /** Live `player.addListener('playbackStatusUpdate')` subscriptions. */
   eventListenerCount: () => eventListeners.size,
   /** Simulate a native side that stopped emitting. */
@@ -126,10 +134,14 @@ export const audioMock = {
     eventListeners = new Set();
     statusHookListeners = new Set();
     player = null;
+    lastPlayerOptions = undefined;
   },
 };
 
-export const useAudioPlayer = jest.fn(() => ensurePlayer());
+export const useAudioPlayer = jest.fn((_source?: unknown, options?: MockAudioPlayerOptions) => {
+  lastPlayerOptions = options;
+  return ensurePlayer();
+});
 
 export const useAudioPlayerStatus = jest.fn(() => {
   const [status, setStatus] = useState<MockAudioStatus>(() => ({ ...ensurePlayer().status }));

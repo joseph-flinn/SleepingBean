@@ -13,7 +13,9 @@ import { audioMock } from './audio-mock';
 import { createSafeCall } from '../hooks/safeCall';
 import {
   MAX_CONSECUTIVE_RECOVERY_FAILURES,
+  RECOVERY_GRACE_MS,
   recoveryPolicy,
+  STATUS_UPDATE_INTERVAL_MS,
   shouldSeekToStart,
   useSleepAudio,
   type SleepAudio,
@@ -38,6 +40,13 @@ async function emitStatus(patch: Parameters<typeof audioMock.emit>[0]) {
   });
 }
 
+/** Waits (real timers) until a recovery scheduled now would have run. */
+async function elapseGrace(extraMs = 5) {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, recoveryPolicy.graceMs + extraMs));
+  });
+}
+
 let consoleError: jest.SpyInstance;
 let consoleWarn: jest.SpyInstance;
 
@@ -45,11 +54,14 @@ beforeEach(() => {
   audioMock.reset();
   recoveryPolicy.throttleMs = 2000;
   recoveryPolicy.maxFailures = MAX_CONSECUTIVE_RECOVERY_FAILURES;
+  // Compress the grace period; tests that exercise it set their own value.
+  recoveryPolicy.graceMs = 0;
   consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
   consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
+  recoveryPolicy.graceMs = RECOVERY_GRACE_MS;
   consoleError.mockRestore();
   consoleWarn.mockRestore();
 });
@@ -61,7 +73,7 @@ describe('task 2.1 — background audio mode setup', () => {
     expect(setAudioModeMock).toHaveBeenCalledWith({
       playsInSilentMode: true,
       shouldPlayInBackground: true,
-      interruptionMode: 'doNotMix',
+      interruptionMode: 'doNotMixPersistent',
     });
   });
 
@@ -178,6 +190,7 @@ describe('task 2.3 — recovery from a status event', () => {
     audioMock.player.play.mockClear();
 
     await emitStatus({ playing: false });
+    await elapseGrace();
 
     // Re-binding rebuilds the native MediaSession; doing it again (or twice in a
     // row) crashes with "Session ID must be unique", so recovery only resumes.
@@ -212,8 +225,11 @@ describe('task 2.3 — recovery from a status event', () => {
     audioMock.player.play.mockClear();
 
     await emitStatus({ playing: false });
+    await elapseGrace();
     await emitStatus({ playing: false });
+    await elapseGrace();
     await emitStatus({ playing: false });
+    await elapseGrace();
 
     expect(audioMock.player.play).toHaveBeenCalledTimes(1);
   });
@@ -227,10 +243,12 @@ describe('task 2.3 — recovery from a status event', () => {
     audioMock.player.play.mockClear();
 
     await emitStatus({ playing: false });
+    await elapseGrace();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
     await emitStatus({ playing: false });
+    await elapseGrace();
 
     expect(audioMock.player.play).toHaveBeenCalledTimes(2);
   });
@@ -249,6 +267,7 @@ describe('task 2.3 — recovery from a status event', () => {
 
     for (let attempt = 0; attempt < MAX_CONSECUTIVE_RECOVERY_FAILURES * 2; attempt += 1) {
       await emitStatus({ playing: false });
+      await elapseGrace();
     }
 
     // One play from the user tap, then exactly `maxFailures` recovery attempts.
@@ -330,6 +349,7 @@ describe('lock screen session is bound once per player', () => {
 
     for (let i = 0; i < 10; i += 1) {
       await emitStatus({ playing: false });
+      await elapseGrace();
     }
 
     expect(audioMock.player.play).toHaveBeenCalledTimes(11);
@@ -354,6 +374,107 @@ describe('lock screen session is bound once per player', () => {
     await tap(result);
     await tap(result);
     expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('recovery grace period (fix-night-time-focus-crash)', () => {
+  /** Long enough to observe "before the grace period" yet fast with real timers. */
+  const GRACE_MS = 40;
+
+  beforeEach(() => {
+    recoveryPolicy.graceMs = GRACE_MS;
+  });
+
+  it('creates the player with low-frequency status updates (updateInterval >= 5000 ms)', async () => {
+    await renderHook(() => useSleepAudio());
+
+    expect(STATUS_UPDATE_INTERVAL_MS).toBeGreaterThanOrEqual(5000);
+    expect(useAudioPlayerMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ updateInterval: STATUS_UPDATE_INTERVAL_MS }),
+    );
+    expect(audioMock.playerOptions?.updateInterval).toBeGreaterThanOrEqual(5000);
+  });
+
+  it('defaults the grace period to 5 s', () => {
+    expect(RECOVERY_GRACE_MS).toBe(5000);
+  });
+
+  it('never calls play() when native resumes by itself within the grace period', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+    audioMock.player.play.mockClear();
+
+    // Transient focus loss: expo-audio pauses, then resumes on AUDIOFOCUS_GAIN.
+    await emitStatus({ playing: false });
+    await emitStatus({ playing: true });
+    await elapseGrace(20);
+
+    expect(audioMock.player.play).not.toHaveBeenCalled();
+    expect(result.current.playing).toBe(true);
+  });
+
+  it('calls play() exactly once when the stop persists past the grace period', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+    audioMock.player.play.mockClear();
+
+    // A burst of stop events (e.g. Doze thawing) still yields a single timer.
+    await emitStatus({ playing: false });
+    await emitStatus({ playing: false });
+    await emitStatus({ playing: false });
+    expect(audioMock.player.play).not.toHaveBeenCalled();
+
+    await elapseGrace(20);
+
+    expect(audioMock.player.play).toHaveBeenCalledTimes(1);
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(1);
+    expect(result.current.playing).toBe(true);
+  });
+
+  it('clears the pending recovery when the user taps the control', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+
+    // A wedged player that never reports playing, so only the timer could call play().
+    audioMock.player.play.mockImplementation(() => {});
+    await emitStatus({ playing: false });
+    audioMock.player.play.mockClear();
+
+    await tap(result); // the user's own start
+    expect(audioMock.player.play).toHaveBeenCalledTimes(1);
+
+    await elapseGrace(20);
+
+    expect(audioMock.player.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resume after the user pauses while a recovery was pending', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+    await emitStatus({ playing: false });
+
+    await tap(result); // user resumes (clears the pending timer)
+    await tap(result); // user pauses
+    expect(audioMock.player.pause).toHaveBeenCalledTimes(1);
+    audioMock.player.play.mockClear();
+
+    await elapseGrace(20);
+
+    expect(audioMock.player.play).not.toHaveBeenCalled();
+    expect(result.current.playing).toBe(false);
+  });
+
+  it('clears the pending recovery on unmount', async () => {
+    const { result, unmount } = await renderHook(() => useSleepAudio());
+    await tap(result);
+    await emitStatus({ playing: false });
+    audioMock.player.play.mockClear();
+
+    await unmount();
+    await elapseGrace(20);
+
+    expect(audioMock.player.play).not.toHaveBeenCalled();
   });
 });
 
