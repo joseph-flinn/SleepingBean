@@ -170,7 +170,7 @@ describe('task 2.2 — serialized, non-throwing player mutations', () => {
 });
 
 describe('task 2.3 — recovery from a status event', () => {
-  it('re-binds the session and resumes when the system pauses us mid-night', async () => {
+  it('resumes without re-binding the lock screen session when the system pauses us mid-night', async () => {
     const { result } = await renderHook(() => useSleepAudio());
     await tap(result);
 
@@ -179,10 +179,9 @@ describe('task 2.3 — recovery from a status event', () => {
 
     await emitStatus({ playing: false });
 
-    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ title: expect.any(String) }),
-    );
+    // Re-binding rebuilds the native MediaSession; doing it again (or twice in a
+    // row) crashes with "Session ID must be unique", so recovery only resumes.
+    expect(audioMock.player.setActiveForLockScreen).not.toHaveBeenCalled();
     expect(audioMock.player.play).toHaveBeenCalledTimes(1);
     expect(result.current.playing).toBe(true);
   });
@@ -298,6 +297,63 @@ describe('task 2.3 — recovery from a status event', () => {
     await unmount();
 
     expect(audioMock.eventListenerCount()).toBe(0);
+  });
+});
+
+describe('lock screen session is bound once per player', () => {
+  it('binds once across repeated pause/play toggles', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+
+    for (let i = 0; i < 6; i += 1) {
+      await tap(result);
+    }
+
+    expect(audioMock.player.play).toHaveBeenCalledTimes(3);
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds once when two taps land before the first start has run', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+
+    await act(async () => {
+      result.current.toggle();
+      result.current.toggle();
+    });
+
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('never binds from overnight recovery, however many times the system stops us', async () => {
+    recoveryPolicy.throttleMs = 0;
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+
+    for (let i = 0; i < 10; i += 1) {
+      await emitStatus({ playing: false });
+    }
+
+    expect(audioMock.player.play).toHaveBeenCalledTimes(11);
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed bind on the next user tap, not from recovery', async () => {
+    recoveryPolicy.throttleMs = 0;
+    const { result } = await renderHook(() => useSleepAudio());
+
+    audioMock.player.setActiveForLockScreen.mockImplementationOnce(() => {
+      throw new Error('Media session reset');
+    });
+    await tap(result);
+    await emitStatus({ playing: false });
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(1);
+
+    await tap(result); // pause
+    await tap(result); // play: the bind is retried
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(2);
+
+    await tap(result);
+    await tap(result);
+    expect(audioMock.player.setActiveForLockScreen).toHaveBeenCalledTimes(2);
   });
 });
 
