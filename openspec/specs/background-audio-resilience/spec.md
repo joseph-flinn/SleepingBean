@@ -38,6 +38,17 @@ While the user's intent is "playing", the system SHALL attempt to resume playbac
 - **WHEN** the user explicitly paused playback and the player reports a stopped state
 - **THEN** the system MUST NOT resume playback automatically
 
+#### Scenario: Native playback error
+- **WHEN** the player reports a playback error (or drops to the `idle` state) while the user's last explicit action was "play"
+- **THEN** the system SHALL reload the audio source and resume playback directly from the status event, without waiting on a JavaScript timer (timers are paused while the app is in the background)
+- **AND** the system MUST issue at most one reload per failure
+- **AND** the system MUST stop retrying after a bounded number of consecutive failed attempts, resetting that budget once audio plays again
+- **AND** the system MUST NOT re-bind the lock-screen media session as part of recovery
+
+#### Scenario: User starts playback after an error
+- **WHEN** the user starts playback while the player is in an error or `idle` state
+- **THEN** the system SHALL reload the audio source before calling `play()`
+
 ### Requirement: Resilient player interactions
 Every interaction with the audio player that crosses into native code (start, stop, seek, session/lock-screen binding) MUST be performed in a way that a native failure cannot produce an unhandled exception in the application, and failures MUST be recorded for diagnosis.
 

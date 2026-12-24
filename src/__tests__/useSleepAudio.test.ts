@@ -551,3 +551,113 @@ function deferred() {
 function flushMicrotasks() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+describe('recovery from a native playback error (fix-player-error-recovery)', () => {
+  beforeEach(() => {
+    // Error recovery must not depend on a timer: React Native pauses JS timers
+    // while the app is backgrounded. A huge grace period proves nothing waits.
+    recoveryPolicy.graceMs = 60 * 60 * 1000;
+  });
+
+  it('reloads the source and plays straight from the error event, with no timer', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+    audioMock.player.setActiveForLockScreen.mockClear();
+    audioMock.player.play.mockClear();
+
+    await act(async () => {
+      audioMock.fail();
+    });
+
+    expect(audioMock.player.replace).toHaveBeenCalledTimes(1);
+    expect(audioMock.player.replace).toHaveBeenCalledWith(expect.anything());
+    expect(audioMock.player.play).toHaveBeenCalledTimes(1);
+    expect(audioMock.status.playing).toBe(true);
+    expect(result.current.playing).toBe(true);
+    // Recovery never rebinds the lock screen session.
+    expect(audioMock.player.setActiveForLockScreen).not.toHaveBeenCalled();
+  });
+
+  it('issues one reload per failure, ignoring trailing idle events', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+
+    // The reload never takes: native stays idle.
+    audioMock.player.replace.mockImplementation(() => {});
+
+    await act(async () => {
+      audioMock.fail();
+    });
+    await emitStatus({});
+    await emitStatus({});
+
+    expect(audioMock.player.replace).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after the configured attempts when every reload fails again', async () => {
+    recoveryPolicy.maxFailures = 3;
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+
+    audioMock.player.replace.mockImplementation(() => {
+      audioMock.emit({ playbackState: 'buffering' });
+      audioMock.fail();
+    });
+
+    await act(async () => {
+      audioMock.fail();
+    });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    await emitStatus({});
+
+    expect(audioMock.player.replace).toHaveBeenCalledTimes(3);
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('Giving up on error recovery'));
+    expect(result.current.playing).toBe(false);
+  });
+
+  it('resets the attempt budget once audio plays again', async () => {
+    recoveryPolicy.maxFailures = 2;
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        audioMock.fail();
+      });
+    }
+
+    expect(audioMock.player.replace).toHaveBeenCalledTimes(4);
+    expect(result.current.playing).toBe(true);
+  });
+
+  it('does not auto-recover an error while the user has paused, but the next tap reloads first', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+    await tap(result);
+
+    await act(async () => {
+      audioMock.fail();
+    });
+    expect(audioMock.player.replace).not.toHaveBeenCalled();
+
+    audioMock.player.play.mockClear();
+    await tap(result);
+
+    expect(audioMock.player.replace).toHaveBeenCalledTimes(1);
+    expect(audioMock.player.replace.mock.invocationCallOrder[0]).toBeLessThan(
+      audioMock.player.play.mock.invocationCallOrder[0],
+    );
+    expect(result.current.playing).toBe(true);
+  });
+
+  it('does not reload when the player is merely paused by the system', async () => {
+    const { result } = await renderHook(() => useSleepAudio());
+    await tap(result);
+
+    await emitStatus({ playing: false });
+
+    expect(audioMock.player.replace).not.toHaveBeenCalled();
+  });
+});
