@@ -84,6 +84,16 @@ export function useSleepAudio(): SleepAudio {
   const recoveryFailuresRef = useRef(0);
   const lastRecoveryAtRef = useRef(0);
 
+  /**
+   * The player whose lock screen session is bound. expo-audio rebuilds the
+   * MediaSession asynchronously on every `setActiveForLockScreen(true)` with an
+   * ID derived from the player, so two calls in quick succession build two
+   * sessions with the same ID and the app dies with a native
+   * `IllegalStateException: Session ID must be unique` that JS cannot catch.
+   * Each player is therefore bound exactly once.
+   */
+  const lockScreenBoundToRef = useRef<unknown>(null);
+
   const safeCallRef = useRef<SafeCall | null>(null);
   if (safeCallRef.current === null) {
     safeCallRef.current = createSafeCall();
@@ -120,8 +130,28 @@ export function useSleepAudio(): SleepAudio {
   }, [player, safeCall]);
 
   /**
-   * Re-assert the active playback session, then resume. Failures are counted so
-   * a wedged native side eventually goes quiet instead of retrying forever.
+   * Bind the lock screen session (the media foreground service that keeps us
+   * alive in the background) once per player. Runs inside `safeCall`, so the
+   * check and the bind are serialized: two rapid taps cannot both bind.
+   */
+  const bindLockScreen = useCallback(
+    () =>
+      safeCall('Could not bind the lock screen session', () => {
+        if (lockScreenBoundToRef.current === player) {
+          return;
+        }
+        player.setActiveForLockScreen(true, LOCK_SCREEN_METADATA);
+        lockScreenBoundToRef.current = player;
+      }),
+    [player, safeCall],
+  );
+
+  /**
+   * Resume after the system stopped us. This deliberately does not touch the
+   * lock screen session: rebinding tears down and restarts the foreground
+   * service from the background (which Android may refuse) and races the
+   * native session rebuild. Failures are counted so a wedged native side
+   * eventually goes quiet instead of retrying forever.
    */
   const recover = useCallback(async () => {
     if (recoveryFailuresRef.current >= recoveryPolicy.maxFailures) {
@@ -134,12 +164,9 @@ export function useSleepAudio(): SleepAudio {
     }
     lastRecoveryAtRef.current = now;
 
-    const bound = await safeCall('Recovery: could not bind the lock screen session', () =>
-      player.setActiveForLockScreen(true, LOCK_SCREEN_METADATA),
-    );
     const resumed = await safeCall('Recovery: could not resume playback', () => player.play());
 
-    if (!bound || !resumed) {
+    if (!resumed) {
       recoveryFailuresRef.current += 1;
       if (recoveryFailuresRef.current >= recoveryPolicy.maxFailures) {
         console.warn(
@@ -188,15 +215,13 @@ export function useSleepAudio(): SleepAudio {
       await safeCall('Could not rewind to the start', () => player.seekTo(0));
     }
 
-    const bound = await safeCall('Could not bind the lock screen session', () =>
-      player.setActiveForLockScreen(true, LOCK_SCREEN_METADATA),
-    );
+    const bound = await bindLockScreen();
     const resumed = await safeCall('Could not start playback', () => player.play());
 
     if (!bound || !resumed) {
       recoveryFailuresRef.current += 1;
     }
-  }, [player, safeCall]);
+  }, [player, safeCall, bindLockScreen]);
 
   const pause = useCallback(() => {
     void safeCall('Could not pause playback', () => player.pause());
