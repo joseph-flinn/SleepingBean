@@ -30,6 +30,8 @@ export type MockAudioStatus = {
   duration: number;
   didJustFinish: boolean;
   loop: boolean;
+  playbackState: string;
+  error: string | null;
 };
 
 type StatusListener = (status: MockAudioStatus) => void;
@@ -42,6 +44,8 @@ const createStatus = (): MockAudioStatus => ({
   duration: 10,
   didJustFinish: false,
   loop: false,
+  playbackState: 'ready',
+  error: null,
 });
 
 /** Listeners registered through `player.addListener('playbackStatusUpdate')`. */
@@ -61,12 +65,25 @@ const createPlayer = () => {
     id: status.id,
     status,
     loop: false,
+    // Like media3: after an error the player sits in `idle`, and `play()` only
+    // sets play-when-ready; nothing plays and no status event fires.
     play: jest.fn(() => {
+      if (status.playbackState === 'idle') {
+        return;
+      }
       status.playing = true;
       notify(status);
     }),
     pause: jest.fn(() => {
       status.playing = false;
+      notify(status);
+    }),
+    // `replace()` re-prepares: the media item change is reported while still
+    // `idle`, then the player becomes ready.
+    replace: jest.fn((_source: unknown) => {
+      Object.assign(status, { playing: false, error: null, playbackState: 'idle', currentTime: 0 });
+      notify(status);
+      Object.assign(status, { playbackState: 'ready', isLoaded: true });
       notify(status);
     }),
     seekTo: jest.fn(async (seconds: number) => {
@@ -118,6 +135,17 @@ export const audioMock = {
     const current = ensurePlayer();
     Object.assign(current.status, patch);
     notify(current.status);
+  },
+  /**
+   * Simulate a native playback error the way expo-audio reports it: one event
+   * carrying `error`, then the player stays `idle` (later events have
+   * `error: null`, as native `currentStatus()` does).
+   */
+  fail(message = 'Unexpected runtime error') {
+    const current = ensurePlayer();
+    Object.assign(current.status, { playing: false, isLoaded: false, playbackState: 'idle', error: message });
+    notify(current.status);
+    current.status.error = null;
   },
   /** Options most recently passed to `useAudioPlayer()` (e.g. `updateInterval`). */
   get playerOptions(): MockAudioPlayerOptions | undefined {

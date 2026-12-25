@@ -56,7 +56,20 @@ export type PlayerStatusLike = {
   currentTime?: number;
   duration?: number;
   didJustFinish?: boolean;
+  /** Native player state: `idle`, `buffering`, `ready` or `ended`. */
+  playbackState?: string;
+  /** Set (only) on the status event that reports a native playback error. */
+  error?: string | null;
 };
+
+/**
+ * A media3 player that hit an error drops to `idle` and stays there: `play()`
+ * only sets play-when-ready and produces no sound until the source is prepared
+ * again. In expo-audio the only JS call that prepares again is `replace()`.
+ */
+export function isPlayerIdle(status: PlayerStatusLike | undefined): boolean {
+  return status?.playbackState === 'idle';
+}
 
 /**
  * Resume must continue from the paused position, so a rewind to the start is
@@ -93,6 +106,10 @@ export type SleepAudio = {
  * system — not from the user — is restarted without ever touching React state.
  * Recovery waits a grace period first, so native's own focus-regain resume
  * gets the chance to run before JS asks for focus again.
+ *
+ * A native playback error is different: the player drops to `idle` and only
+ * plays again after its source is reloaded, so that case reloads and plays
+ * straight from the status event, with no timer.
  */
 export function useSleepAudio(): SleepAudio {
   const player = useAudioPlayer(AUDIO_FILE, { updateInterval: STATUS_UPDATE_INTERVAL_MS });
@@ -104,6 +121,17 @@ export function useSleepAudio(): SleepAudio {
   const lastRecoveryAtRef = useRef(0);
   /** The single pending grace-period recovery, if any. */
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /**
+   * The native player reported an error (or went `idle` while we wanted to
+   * play): the source must be reloaded before `play()` can produce sound.
+   */
+  const needsReloadRef = useRef(false);
+  /**
+   * A reload was issued and native has not yet left `idle`. While set, further
+   * `idle` events are the tail of the same failure (or the reload itself
+   * passing through `idle`) and must not start another reload.
+   */
+  const reloadPendingRef = useRef(false);
 
   /**
    * The player whose lock screen session is bound. expo-audio rebuilds the
@@ -180,6 +208,52 @@ export function useSleepAudio(): SleepAudio {
   );
 
   /**
+   * Re-prepare the player by replacing its source with the same asset. Looping
+   * (`repeatMode`) and the lock screen session live on the native player and
+   * survive the replace.
+   */
+  const reloadSource = useCallback(() => {
+    needsReloadRef.current = false;
+    reloadPendingRef.current = true;
+    return safeCall('Could not reload the audio source', () => player.replace(AUDIO_FILE)).then(
+      (reloaded) => {
+        if (!reloaded) {
+          reloadPendingRef.current = false;
+        }
+        return reloaded;
+      },
+    );
+  }, [player, safeCall]);
+
+  /**
+   * Recover from a native playback error. This runs straight from the status
+   * event, without a timer: React Native pauses JS timers while the app is in
+   * the background (`JavaTimerManager.onHostPause`), so a `setTimeout` would
+   * not fire overnight. There is no focus to wait for after an error.
+   * Attempts are counted up front and only reset once audio is playing again,
+   * so an error that repeats on every reload stops after `maxFailures` tries.
+   */
+  const recoverFromError = useCallback(async () => {
+    if (recoveryFailuresRef.current >= recoveryPolicy.maxFailures) {
+      // Native goes quiet once it stays idle, so this is logged about once.
+      console.warn(
+        `${SLEEP_AUDIO_LOG_PREFIX} Giving up on error recovery after ${recoveryPolicy.maxFailures} consecutive attempts`,
+      );
+      return;
+    }
+    recoveryFailuresRef.current += 1;
+    const attempt = recoveryFailuresRef.current;
+    console.warn(
+      `${SLEEP_AUDIO_LOG_PREFIX} Player error; reloading the source (attempt ${attempt}/${recoveryPolicy.maxFailures})`,
+    );
+
+    const reloaded = await reloadSource();
+    if (reloaded) {
+      await safeCall('Recovery: could not resume after reload', () => player.play());
+    }
+  }, [player, safeCall, reloadSource]);
+
+  /**
    * Resume after the system stopped us. This deliberately does not touch the
    * lock screen session: rebinding tears down and restarts the foreground
    * service from the background (which Android may refuse) and races the
@@ -222,15 +296,36 @@ export function useSleepAudio(): SleepAudio {
       }
 
       const current = statusRef.current;
+
+      // Our reload is in flight until native leaves `idle`.
+      if (reloadPendingRef.current) {
+        if (isPlayerIdle(current) && !current?.playing) {
+          return;
+        }
+        reloadPendingRef.current = false;
+      }
+
       if (current?.playing) {
         clearRecoveryTimer();
         recoveryFailuresRef.current = 0;
         lastRecoveryAtRef.current = 0;
+        needsReloadRef.current = false;
         return;
+      }
+
+      // Remember a native error even while paused, so the next tap reloads.
+      if (current?.error || (isPlayerIdle(current) && wantPlayingRef.current)) {
+        needsReloadRef.current = true;
       }
 
       // The user explicitly paused: never auto-recover.
       if (!wantPlayingRef.current) {
+        return;
+      }
+
+      if (needsReloadRef.current) {
+        clearRecoveryTimer();
+        void recoverFromError();
         return;
       }
 
@@ -244,7 +339,7 @@ export function useSleepAudio(): SleepAudio {
         void recover();
       }, recoveryPolicy.graceMs);
     },
-    [recover, clearRecoveryTimer],
+    [recover, recoverFromError, clearRecoveryTimer],
   );
 
   useEffect(() => {
@@ -259,17 +354,22 @@ export function useSleepAudio(): SleepAudio {
   }, [player, handleStatusUpdate]);
 
   const start = useCallback(async () => {
-    if (shouldSeekToStart(statusRef.current)) {
+    // A failed (idle) player only plays again once its source is reloaded.
+    const needsReload = needsReloadRef.current || isPlayerIdle(statusRef.current);
+    let reloaded = true;
+    if (needsReload) {
+      reloaded = await reloadSource();
+    } else if (shouldSeekToStart(statusRef.current)) {
       await safeCall('Could not rewind to the start', () => player.seekTo(0));
     }
 
     const bound = await bindLockScreen();
     const resumed = await safeCall('Could not start playback', () => player.play());
 
-    if (!bound || !resumed) {
+    if (!reloaded || !bound || !resumed) {
       recoveryFailuresRef.current += 1;
     }
-  }, [player, safeCall, bindLockScreen]);
+  }, [player, safeCall, bindLockScreen, reloadSource]);
 
   const pause = useCallback(() => {
     void safeCall('Could not pause playback', () => player.pause());
@@ -280,6 +380,7 @@ export function useSleepAudio(): SleepAudio {
     clearRecoveryTimer();
     recoveryFailuresRef.current = 0;
     lastRecoveryAtRef.current = 0;
+    reloadPendingRef.current = false;
 
     if (statusRef.current?.playing) {
       wantPlayingRef.current = false;
